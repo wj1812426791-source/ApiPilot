@@ -372,7 +372,10 @@ const App = (() => {
   }
 
   document.addEventListener('DOMContentLoaded', () => {
-    init().catch((e) => {
+    init().then(() => {
+      // 数据渲染完了再让主进程把窗口显示出来（主进程有 2.5s 兜底）
+      if (window.api && window.api.ready) window.api.ready();
+    }).catch((e) => {
       console.error(e);
       document.body.innerHTML =
         `<div style="padding:40px;font-family:var(--sans)">

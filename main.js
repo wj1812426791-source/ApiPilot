@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const fsp = require('fs/promises');
@@ -14,6 +14,13 @@ const { URL } = require('url');
 // 自检模式自动隔离到 data/selftest，绝不污染真实数据（防再次冲掉用户环境）
 // ---------------------------------------------------------------------------
 const IS_SELFTEST = process.argv.includes('--selftest');
+
+// ---------------------------------------------------------------------------
+// 单实例：双击两次图标不会开出两个进程同时写同一份 workspace.json
+// （两个实例各存一份，后保存的会把另一个的改动覆盖掉）
+// ---------------------------------------------------------------------------
+const hasSingleInstanceLock = IS_SELFTEST ? true : app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) app.quit();
 const DATA_DIR = process.env.APIPILOT_DATA_DIR
   || (IS_SELFTEST ? path.join(__dirname, 'data', 'selftest') : path.join(__dirname, 'data'));
 const STORE_FILE = path.join(DATA_DIR, 'workspace.json');
@@ -510,10 +517,48 @@ ipcMain.on('window:control', (_evt, action) => {
 // ---------------------------------------------------------------------------
 // 窗口
 // ---------------------------------------------------------------------------
+const WIN_STATE_FILE = path.join(DATA_DIR, 'window.json');
+
+function readWindowState() {
+  try {
+    const st = JSON.parse(fs.readFileSync(WIN_STATE_FILE, 'utf8'));
+    if (!st || !Number.isFinite(st.width) || !Number.isFinite(st.height)) return null;
+    return st;
+  } catch (_) {
+    return null;   // 没有记录 / 文件坏了都按默认尺寸
+  }
+}
+
+function saveWindowState() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    const b = mainWindow.getNormalBounds ? mainWindow.getNormalBounds() : mainWindow.getBounds();
+    fs.writeFileSync(WIN_STATE_FILE, JSON.stringify({
+      x: b.x, y: b.y, width: b.width, height: b.height, maximized: mainWindow.isMaximized()
+    }), 'utf8');
+  } catch (_) { /* 记不住就算了，不影响使用 */ }
+}
+
+/** 窗口是否还落在某个屏幕上（拔掉外接屏后坐标可能跑到屏幕外） */
+function isVisibleOnSomeDisplay(b) {
+  try {
+    return screen.getAllDisplays().some((d) => {
+      const a = d.workArea;
+      return b.x < a.x + a.width - 80 && b.x + b.width > a.x + 80
+        && b.y < a.y + a.height - 80 && b.y + b.height > a.y + 40;
+    });
+  } catch (_) {
+    return true;
+  }
+}
+
 function createWindow() {
-  mainWindow = new BrowserWindow({
-    width: 1480,
-    height: 940,
+  const ws = IS_SELFTEST ? null : readWindowState();
+  const winW = ws ? Math.max(1080, Math.min(5000, Math.round(ws.width))) : 1480;
+  const winH = ws ? Math.max(640, Math.min(3000, Math.round(ws.height))) : 940;
+  const winOpts = {
+    width: winW,
+    height: winH,
     minWidth: 1080,
     minHeight: 640,
     backgroundColor: '#f7f7f7',
@@ -528,14 +573,28 @@ function createWindow() {
       nodeIntegration: false,
       spellcheck: false
     }
-  });
+  };
+  if (ws && Number.isFinite(ws.x) && Number.isFinite(ws.y)
+      && isVisibleOnSomeDisplay({ x: ws.x, y: ws.y, width: winW, height: winH })) {
+    winOpts.x = Math.round(ws.x);
+    winOpts.y = Math.round(ws.y);
+  }
+  mainWindow = new BrowserWindow(winOpts);
 
   Menu.setApplicationMenu(null);
   mainWindow.loadFile(path.join(__dirname, 'src', 'index.html'));
 
-  mainWindow.once('ready-to-show', () => {
-    if (!IS_SELFTEST) mainWindow.show();
-  });
+  // 等渲染进程把数据渲染完再显示（避免先看到空界面再突然填充）；2.5 秒兜底
+  let shown = false;
+  const showOnce = () => {
+    if (shown || IS_SELFTEST || !mainWindow || mainWindow.isDestroyed()) return;
+    shown = true;
+    mainWindow.show();
+    if (ws && ws.maximized) mainWindow.maximize();
+  };
+  ipcMain.removeAllListeners('app:ready');
+  ipcMain.on('app:ready', showOnce);
+  setTimeout(showOnce, 2500);
 
   // 把渲染进程的日志转发到终端，方便排查
   mainWindow.webContents.on('console-message', (...args) => {
@@ -575,10 +634,38 @@ function createWindow() {
     return { action: 'deny' };
   });
 
+  mainWindow.on('close', () => saveWindowState());
   mainWindow.on('closed', () => { mainWindow = null; });
 }
 
+app.on('second-instance', () => {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  if (!mainWindow.isVisible()) mainWindow.show();
+  mainWindow.focus();
+});
+
+/**
+ * 清理保存中断留下的临时文件（进程被强杀时 rename 没执行完）。
+ * 只删 1 小时前的 workspace.json.tmp-*，避免误删另一次正在进行的保存。
+ */
+function cleanupStaleTmp() {
+  if (IS_SELFTEST) return;
+  try {
+    const cutoff = Date.now() - 60 * 60 * 1000;
+    for (const name of fs.readdirSync(DATA_DIR)) {
+      if (!name.startsWith('workspace.json.tmp-')) continue;
+      const p = path.join(DATA_DIR, name);
+      try {
+        if (fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p);
+      } catch (_) { /* 单个删不掉无所谓 */ }
+    }
+  } catch (_) { /* 目录读不了也不影响启动 */ }
+}
+
 app.whenReady().then(() => {
+  if (!hasSingleInstanceLock) return;
+  cleanupStaleTmp();
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
