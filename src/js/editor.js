@@ -969,6 +969,19 @@ const Editor = (() => {
     if (now && now !== tab) Response.restore(now);
   }
 
+  /**
+   * 生产环境二次确认：标记为「生产环境」的环境，发送/运行流程前先问一句。
+   * 测试环境（默认）直接放行，不影响日常速度。
+   * @returns {Promise<boolean>} true = 继续执行
+   */
+  async function confirmProdSend(env, actionText = '发送这个请求') {
+    if (!env || env.kind !== 'prod') return true;
+    return await UI.confirm(
+      `当前环境「${env.name}」是【生产环境】，确定要${actionText}吗？`,
+      { title: '生产环境确认', okText: '确认执行', danger: true }
+    );
+  }
+
   async function send() {
     const tab = current();
     const req = currentReq();
@@ -977,6 +990,8 @@ const Editor = (() => {
       UI.toast('上一次请求还在进行中，可先点「取消」再发', 'warn', 2400);
       return;
     }
+    // 生产环境：先确认再发
+    if (!(await confirmProdSend(Store.activeEnv(), '发送这个请求'))) return;
     sending = true;
     canceling = false;
     sendingReqId = U.uid('rsent');
@@ -1207,7 +1222,7 @@ const Editor = (() => {
     openRequest, openFromHistory, newTab, closeTab, closeTabsByRef,
     current, currentReq, currentRefId, save, saveAs, send, markDirty, updateCounts,
     openBodyFind, closeBodyFind, findHitsInText,
-    fullUrlOf,
+    fullUrlOf, confirmProdSend,
     closeTabsWhere, showTabMenu, pickActiveAfterClose, removeTabsWhere
   };
 })();

@@ -10,9 +10,18 @@ const App = (() => {
     const sel = U.$('#envSelect');
     sel.innerHTML = '';
     for (const env of Store.state.environments) {
-      sel.appendChild(U.el('option', { value: env.id, text: env.name }));
+      sel.appendChild(U.el('option', {
+        value: env.id,
+        text: env.name + (env.kind === 'prod' ? '（生产）' : '')
+      }));
     }
     sel.value = Store.state.activeEnvId || '';
+    // 生产环境用红框强调，避免选错了还不知道
+    const active = Store.activeEnv();
+    sel.classList.toggle('is-prod', !!(active && active.kind === 'prod'));
+    sel.title = active && active.kind === 'prod'
+      ? '当前是生产环境，每次发送都会弹窗确认'
+      : '选择环境';
     refreshTokenChip();
   }
 

@@ -1107,6 +1107,9 @@ const Flow = (() => {
       return;
     }
 
+    // 生产环境：整条流程只确认一次（每步都弹会把人不耐烦）
+    if (!(await Editor.confirmProdSend(Store.activeEnv(), '运行这条流程'))) return;
+
     flowRunning = true;
     flowCanceled = false;
     flowReqId = null;

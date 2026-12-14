@@ -48,6 +48,8 @@ const Store = (() => {
       ],
       // 绑定集合（可选）：点击这个集合（或其下任意请求）时，自动切换到这个环境
       boundCollectionId: null,
+      // 环境类别：test=测试环境（默认），prod=生产环境（每次发送前弹窗确认）
+      kind: 'test',
       login: DEFAULT_LOGIN(),
       token: DEFAULT_TOKEN()
     };
@@ -179,6 +181,7 @@ const Store = (() => {
         ...e,
         headers: Array.isArray(e.headers) ? e.headers : [],
         boundCollectionId: e.boundCollectionId || null,
+        kind: e.kind === 'prod' ? 'prod' : 'test',
         login: { ...DEFAULT_LOGIN(), ...(e.login || {}) },
         token: { ...DEFAULT_TOKEN(), ...(e.token || {}) }
       }));

@@ -50,6 +50,7 @@ const Env = (() => {
       }, [
         U.el('span', { class: 'env-dot' + (st.state === 'valid' ? ' on' : '') , title: st.text }),
         U.el('span', { class: 'env-name', text: env.name }),
+        env.kind === 'prod' ? U.el('span', { class: 'badge prod', text: '生产' }) : null,
         env.id === Store.state.activeEnvId
           ? U.el('span', { style: 'font-size:10px;color:var(--orange)', text: '当前' }) : null
       ]));
@@ -210,6 +211,32 @@ const Env = (() => {
       class: 'hint', style: 'margin-top:6px',
       text: '绑定后，在左侧点这个集合（或它下面的任意请求）会自动切换到此环境；'
         + '切过去之后仍然可以在右上角手动换成别的环境。'
+    }));
+
+    // 环境确认：标记为生产环境后，每次发送请求 / 运行流程前都会先弹窗确认
+    const kindSel = U.el('select', { class: 'input', style: 'max-width:200px' }, [
+      U.el('option', { value: 'test', text: '测试环境' }),
+      U.el('option', { value: 'prod', text: '生产环境（发送前弹窗确认）' })
+    ]);
+    kindSel.value = env.kind === 'prod' ? 'prod' : 'test';
+    kindSel.addEventListener('change', () => {
+      env.kind = kindSel.value === 'prod' ? 'prod' : 'test';
+      Store.save();
+      App.refreshEnvSelect();
+      reRender();
+      if (env.kind === 'prod') {
+        UI.toast('已标记为生产环境：之后每次发送都会先弹窗确认', 'warn', 3200);
+      } else {
+        UI.toast('已设为测试环境：发送不再弹窗确认', 'ok', 2000);
+      }
+    });
+
+    pane.appendChild(U.el('div', { class: 'field', style: 'margin-top:16px' }, [
+      U.el('span', { class: 'field-label', text: '环境确认' }), kindSel
+    ]));
+    pane.appendChild(U.el('div', {
+      class: 'hint', style: 'margin-top:6px',
+      text: '默认「测试环境」直接发送；标记为「生产环境」后，每次发送请求（含运行流程）都会先弹窗确认一次，避免误操作。'
     }));
 
     pane.appendChild(U.el('div', {

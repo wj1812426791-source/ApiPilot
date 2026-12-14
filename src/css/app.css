@@ -1048,3 +1048,10 @@ pre.code.nowrap { white-space: pre; }
   font-size: 15px; line-height: 1; color: var(--text-3);
 }
 .body-find-close:hover { background: var(--hover); color: var(--text); }
+
+/* ============ 生产环境强调 ============ */
+.badge.prod { background: #fdecea; color: #c0392b; border: 1px solid #f6c9c4; }
+.env-select.is-prod {
+  border-color: #e5484d; color: #c0392b; font-weight: 650;
+  background: #fff6f5;
+}
