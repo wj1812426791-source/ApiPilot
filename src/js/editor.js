@@ -11,7 +11,7 @@ const Editor = (() => {
   function current() {
     return Store.state.tabs.find((t) => t.id === Store.state.activeTabId) || null;
   }
-  const currentReq = () => { const t = current(); return t ? t.draft : null; };
+  const currentReq = () => { const t = current(); return (t && !t.flowId) ? t.draft : null; };
   const currentRefId = () => { const t = current(); return t ? t.refId : null; };
 
   /**
@@ -63,6 +63,7 @@ const Editor = (() => {
     Store.save();
     renderTabs();
     renderCurrent();
+    if (typeof Flow !== 'undefined' && Flow.renderCurrent) Flow.renderCurrent();
   }
 
   function openFromHistory(h) {
@@ -84,9 +85,11 @@ const Editor = (() => {
         { title: '未保存的修改', okText: '直接关闭', danger: true });
       if (!ok) return;
     }
-    Store.state.tabs.splice(idx, 1);
+    const curIdx = Store.state.tabs.findIndex((t) => t.id === tabId);
+    if (curIdx < 0) return;
+    Store.state.tabs.splice(curIdx, 1);
     if (Store.state.activeTabId === tabId) {
-      const next = Store.state.tabs[idx] || Store.state.tabs[idx - 1];
+      const next = Store.state.tabs[curIdx] || Store.state.tabs[curIdx - 1];
       Store.state.activeTabId = next ? next.id : null;
     }
     Store.save();
@@ -104,6 +107,7 @@ const Editor = (() => {
     }
     renderTabs();
     renderCurrent();
+    if (typeof Flow !== 'undefined' && Flow.renderCurrent) Flow.renderCurrent();
   }
 
   /* ------------------------------------------------------------------
@@ -304,7 +308,12 @@ const Editor = (() => {
           U.el('option', { value: 'file', text: 'File' })
         ]);
         sel.value = item.type || 'text';
-        sel.addEventListener('change', () => { item.type = sel.value; commit(); rerender(); });
+        sel.addEventListener('change', () => {
+          item.type = sel.value;
+          if (isPlaceholder) { item.enabled = true; list.push(item); }
+          commit();
+          rerender();
+        });
         vCell.appendChild(sel);
       }
       row.appendChild(vCell);
@@ -524,8 +533,8 @@ const Editor = (() => {
     const req = currentReq();
     if (!req) return;
     const q = U.buildQuery(req.params);
-    const base = U.splitUrl(req.url || '').base;
-    const full = base + (q ? '?' + q : '');
+    const parts = U.splitUrl(req.url || '');
+    const full = parts.base + (q ? '?' + q : '') + (parts.hash || '');
     suppressSync = true;
     U.$('#urlInput').value = full;
     suppressSync = false;
@@ -567,8 +576,9 @@ const Editor = (() => {
 
   function renderAutoHeaders() {
     const req = currentReq();
-    const env = Store.activeEnv();
     const box = U.$('#autoHeaders');
+    if (!req || !box) return;
+    const env = Store.activeEnv();
     box.innerHTML = '';
     const rows = [];
 
@@ -613,6 +623,7 @@ const Editor = (() => {
   /* --------------------------- Auth --------------------------- */
   function renderAuth() {
     const req = currentReq();
+    if (!req) return;
     const auth = req.auth || (req.auth = { type: 'inherit' });
     U.$('#authType').value = auth.type || 'inherit';
 
@@ -982,16 +993,25 @@ const Editor = (() => {
     );
   }
 
+  let sendConfirming = false;
+
   async function send() {
     const tab = current();
     const req = currentReq();
     if (!req) return;
-    if (sending) {
+    if (sending || sendConfirming) {
       UI.toast('上一次请求还在进行中，可先点「取消」再发', 'warn', 2400);
       return;
     }
     // 生产环境：先确认再发
-    if (!(await confirmProdSend(Store.activeEnv(), '发送这个请求'))) return;
+    sendConfirming = true;
+    let confirmed = false;
+    try {
+      confirmed = await confirmProdSend(Store.activeEnv(), '发送这个请求');
+    } finally {
+      sendConfirming = false;
+    }
+    if (!confirmed || sending) return;
     sending = true;
     canceling = false;
     sendingReqId = U.uid('rsent');
@@ -1003,7 +1023,10 @@ const Editor = (() => {
         reqId: sendingReqId,
         onStage: (s) => renderSendBusy(s),
         // build 完成（变量已解析）就先把「实际发出」展示出来，而不是等响应回来
-        onBuilt: (built) => Response.showSending(tab, built)
+        onBuilt: (built) => {
+          if (current() === tab) Response.showSending(tab, built);
+          else if (tab && built && built.config) tab.lastSent = built;
+        }
       });
 
       if (res && res.canceled) {

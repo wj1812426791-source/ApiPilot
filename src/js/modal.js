@@ -88,7 +88,8 @@ const UI = (() => {
       h = open({
         title, size: 'sm',
         body: `<div style="font-size:13px;line-height:1.8;">${U.escapeHtml(message).replace(/\n/g, '<br>')}</div>`,
-        footer: foot
+        footer: foot,
+        onClose: () => done(false)
       });
     });
   }
@@ -114,6 +115,7 @@ const UI = (() => {
       ]);
       h = open({
         title, size: 'sm', body, footer: foot,
+        onClose: () => finish(null),
         onMount: () => {
           setTimeout(() => { input.focus(); input.select(); }, 30);
           input.addEventListener('keydown', (e) => {

@@ -14,13 +14,6 @@ const { URL } = require('url');
 // 自检模式自动隔离到 data/selftest，绝不污染真实数据（防再次冲掉用户环境）
 // ---------------------------------------------------------------------------
 const IS_SELFTEST = process.argv.includes('--selftest');
-
-// ---------------------------------------------------------------------------
-// 单实例：双击两次图标不会开出两个进程同时写同一份 workspace.json
-// （两个实例各存一份，后保存的会把另一个的改动覆盖掉）
-// ---------------------------------------------------------------------------
-const hasSingleInstanceLock = IS_SELFTEST ? true : app.requestSingleInstanceLock();
-if (!hasSingleInstanceLock) app.quit();
 const DATA_DIR = process.env.APIPILOT_DATA_DIR
   || (IS_SELFTEST ? path.join(__dirname, 'data', 'selftest') : path.join(__dirname, 'data'));
 const STORE_FILE = path.join(DATA_DIR, 'workspace.json');
@@ -44,6 +37,13 @@ try {
 } catch (e) {
   console.error('初始化数据目录失败:', e);
 }
+
+// ---------------------------------------------------------------------------
+// 单实例：双击两次图标不会开出两个进程同时写同一份 workspace.json
+// （必须在 setPath('userData') 之后申请，锁文件才会落在对应 DATA_DIR 下，不污染 AppData）
+// ---------------------------------------------------------------------------
+const hasSingleInstanceLock = IS_SELFTEST ? true : app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) app.quit();
 
 if (NO_GPU) {
   // 无显卡 / 沙箱环境下 GPU 进程会反复崩溃，自检时直接走软件渲染
@@ -291,7 +291,7 @@ function doRequest(config, redirectCount, startedAt, reqId) {
         chunks.push(c);
         total += c.length;
         if (total > 50 * 1024 * 1024) { // 50MB 保护
-          req.destroy();
+          req.destroy(new Error('响应体超过 50MB 上限'));
         }
       });
       res.on('end', () => {
@@ -430,25 +430,32 @@ ipcMain.handle('store:load', async () => {
 });
 
 let saveTimer = null;
-ipcMain.handle('store:save', async (_evt, data) => {
-  try {
-    const txt = JSON.stringify(data, null, 2);
-    // tmp 文件名唯一：避免「异步保存」与「退出前同步保存」并发时互相覆盖同一个临时文件
-    const tmp = `${STORE_FILE}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    await fsp.writeFile(tmp, txt, 'utf8');
-    await fsp.rename(tmp, STORE_FILE);
-    // 每天保留一份备份
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(async () => {
-      try {
-        const day = new Date().toISOString().slice(0, 10);
-        await fsp.writeFile(path.join(BACKUP_DIR, `workspace-${day}.json`), txt, 'utf8');
-      } catch (_) { /* 备份失败不影响主流程 */ }
-    }, 5000);
-    return { ok: true };
-  } catch (e) {
-    return { ok: false, error: e.message };
-  }
+let saveQueue = Promise.resolve();
+ipcMain.handle('store:save', (_evt, data) => {
+  // 串行化异步落盘：避免并发写入时旧快照晚于新快照 rename 导致数据回退
+  const run = async () => {
+    try {
+      const txt = JSON.stringify(data, null, 2);
+      // tmp 文件名唯一：避免「异步保存」与「退出前同步保存」并发时互相覆盖同一个临时文件
+      const tmp = `${STORE_FILE}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      await fsp.writeFile(tmp, txt, 'utf8');
+      await fsp.rename(tmp, STORE_FILE);
+      // 每天保留一份备份
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(async () => {
+        try {
+          const day = new Date().toISOString().slice(0, 10);
+          await fsp.writeFile(path.join(BACKUP_DIR, `workspace-${day}.json`), txt, 'utf8');
+        } catch (_) { /* 备份失败不影响主流程 */ }
+      }, 5000);
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  };
+  const next = saveQueue.then(run, run);
+  saveQueue = next.catch(() => {});
+  return next;
 });
 
 // 关闭窗口前同步落盘：渲染进程的保存有 400ms 防抖，直接关窗会丢掉最后那点改动

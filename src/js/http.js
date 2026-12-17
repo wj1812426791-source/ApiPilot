@@ -134,7 +134,10 @@ const Http = (() => {
       const v = Vars.resolve(auth.apiValue || '', env, ctx);
       if (k) {
         if (auth.apiIn === 'query') {
-          holder.url += (holder.url.includes('?') ? '&' : '?') + encodeURIComponent(k) + '=' + encodeURIComponent(v);
+          const hIdx = holder.url.indexOf('#');
+          const uBase = hIdx >= 0 ? holder.url.slice(0, hIdx) : holder.url;
+          const uHash = hIdx >= 0 ? holder.url.slice(hIdx) : '';
+          holder.url = uBase + (uBase.includes('?') ? '&' : '?') + encodeURIComponent(k) + '=' + encodeURIComponent(v) + uHash;
         } else {
           setHeader(k, v);
         }

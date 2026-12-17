@@ -123,10 +123,10 @@ const Vars = (() => {
 
   const resolve = (text, env, ctx) => resolveDetail(text, env, ctx).text;
 
-  function resolveItems(items, env) {
+  function resolveItems(items, env, ctx) {
     return (items || [])
       .filter((i) => i.enabled !== false && (i.key || i.value))
-      .map((i) => ({ key: resolve(i.key, env), value: resolve(i.value ?? '', env) }));
+      .map((i) => ({ key: resolve(i.key, env, ctx), value: resolve(i.value ?? '', env, ctx) }));
   }
 
   /** 检查一段文本里的变量是否都能解析 */
@@ -140,7 +140,7 @@ const Vars = (() => {
     return U.escapeHtml(text).replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (full, name) => {
       const key = name.trim();
       let known = map.has(key) || dynamic(key) !== undefined;
-      if (key.startsWith('$') && ctx && ctx.stepResults) {
+      if (!known && key.startsWith('$') && ctx && ctx.stepResults) {
         known = resolveStepValue(key, ctx) !== undefined;
       }
       return `<span class="${known ? 'var-ok' : 'var-bad'}">${full}</span>`;

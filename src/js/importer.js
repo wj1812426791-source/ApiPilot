@@ -118,12 +118,20 @@ const Importer = (() => {
       const qs = U.buildQuery(node.params);
       const raw = base + (qs ? '?' + qs : '');
 
+      const variable = (node.pathVars || []).map((v) => ({
+        key: v.key, value: v.value, description: v.desc || undefined
+      }));
       const request = {
         method: node.method || 'GET',
         header: (node.headers || []).map((h) => ({
           key: h.key, value: h.value, description: h.desc || undefined, disabled: h.enabled === false || undefined
         })),
-        url: { raw, host: [base], query: query.length ? query : undefined }
+        url: {
+          raw,
+          host: [base],
+          query: query.length ? query : undefined,
+          variable: variable.length ? variable : undefined
+        }
       };
 
       const b = node.body || {};
@@ -185,12 +193,36 @@ const Importer = (() => {
     if (!/^curl\b/i.test(s)) return null;
     s = s.replace(/^curl\s+/i, '');
 
+    // 按 shell 词法切分：支持相邻引号拼接（如 '\''）且双引号内只反转义 \" \\ \$ \`，保留 JSON 的 \n/\t/\uXXXX
     const tokens = [];
-    const re = /'([^']*)'|"((?:\\.|[^"])*)"|(\S+)/g;
-    let m;
-    while ((m = re.exec(s)) !== null) {
-      tokens.push(m[1] !== undefined ? m[1] : m[2] !== undefined ? m[2].replace(/\\(.)/g, '$1') : m[3]);
+    let cur = '';
+    let hasTok = false;
+    let quote = '';
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (quote === "'") {
+        if (ch === "'") quote = '';
+        else cur += ch;
+      } else if (quote === '"') {
+        if (ch === '"') quote = '';
+        else if (ch === '\\' && i + 1 < s.length && '"\\$`'.includes(s[i + 1])) cur += s[++i];
+        else cur += ch;
+      } else {
+        if (/\s/.test(ch)) {
+          if (hasTok) { tokens.push(cur); cur = ''; hasTok = false; }
+        } else if (ch === "'" || ch === '"') {
+          quote = ch;
+          hasTok = true;
+        } else if (ch === '\\' && i + 1 < s.length) {
+          cur += s[++i];
+          hasTok = true;
+        } else {
+          cur += ch;
+          hasTok = true;
+        }
+      }
     }
+    if (hasTok) tokens.push(cur);
 
     let bodyParts = [];
     let explicitMethod = '';
@@ -317,32 +349,40 @@ const Importer = (() => {
         if (!src || typeof src !== 'object') { UI.toast('请求数据为空', 'err'); return; }
         const fresh = Object.assign(Store.newRequest(src.name || '导入的请求'), U.clone(src),
           { id: U.uid('req'), type: 'request' });
+        delete fresh.schedule;
         UI.close();
         Editor.newTab(fresh);
         UI.toast('已导入请求「' + (fresh.name || '未命名') + '」', 'ok', 2600);
         return;
       }
 
+      if (!json || typeof json !== 'object') { UI.toast('没识别出集合或环境内容', 'warn'); return; }
+
       // 支持一次导入多个集合（Postman 备份格式）
       const list = Array.isArray(json) ? json : (json.collections || [json]);
       let count = 0;
+      let addedCols = 0;
       for (const item of list) {
         if (!item || (!item.item && !item.info)) continue;
         const col = fromPostman(item);
         Store.state.collections.push(col);
+        addedCols++;
         count += countRequests(col);
       }
-      if (!count && !list.length) { UI.toast('没识别出集合内容', 'warn'); return; }
 
       // 一并导入环境变量
+      let addedEnvs = 0;
       if (json.values && json.name) {
         const env = Store.newEnvironment(json.name);
         env.variables = json.values.map((v) => ({
           key: v.key, value: v.value, desc: '', enabled: v.enabled !== false
         }));
         Store.state.environments.push(env);
+        addedEnvs++;
         UI.toast(`已导入环境「${json.name}」`, 'ok');
       }
+
+      if (!addedCols && !addedEnvs) { UI.toast('没识别出集合内容', 'warn'); return; }
 
       Store.save();
       Tree.render();
@@ -490,7 +530,7 @@ const Importer = (() => {
                 globals: envCb.checked ? Store.state.globals : undefined
               };
             const r = await window.api.saveDialog({
-              defaultPath: picked.length === 1
+              defaultPath: picked.length === 1 && !envCb.checked
                 ? `${picked[0].name.replace(/[\\/:*?"<>|]/g, '_')}.postman_collection.json`
                 : `apipilot-export-${new Date().toISOString().slice(0, 10)}.json`,
               content: JSON.stringify(payload, null, 2)
@@ -508,10 +548,21 @@ const Importer = (() => {
     if (!json || !json._apipilot) return false;
     for (const c of json.collections || []) Store.state.collections.push(fromPostman(c));
     for (const e of json.environments || []) {
-      e.id = U.uid('env');
-      Store.state.environments.push(e);
+      const clean = sanitizeImportedEnv(e);
+      if (e && e.token && e.token.value) clean.token = { ...Store.DEFAULT_TOKEN(), ...e.token };
+      Store.state.environments.push(clean);
     }
-    if (json.globals) Store.state.globals = json.globals;
+    // 合并全局变量（仅当导入包里确实带了非空 globals，避免空数组清空本地全局变量）
+    if (Array.isArray(json.globals) && json.globals.length) {
+      const existing = Store.state.globals || [];
+      for (const g of json.globals) {
+        if (!g || !g.key) continue;
+        const idx = existing.findIndex((x) => x.key === g.key);
+        if (idx >= 0) existing[idx] = { ...existing[idx], ...g };
+        else existing.push({ key: g.key, value: g.value ?? '', desc: g.desc || '', enabled: g.enabled !== false });
+      }
+      Store.state.globals = existing;
+    }
     Store.save();
     return true;
   }
@@ -524,6 +575,7 @@ const Importer = (() => {
     const data = {
       _apipilotEnv: true,
       name: env.name,
+      kind: env.kind === 'prod' ? 'prod' : 'test',
       variables: env.variables || [],
       headers: env.headers || [],
       login: env.login || null,
@@ -543,6 +595,8 @@ const Importer = (() => {
     return {
       id: U.uid('env'),
       name: e.name || '导入的环境',
+      kind: e.kind === 'prod' ? 'prod' : 'test',
+      boundCollectionId: null,
       variables: Array.isArray(e.variables)
         ? e.variables.map((v) => ({
           key: v.key || '', value: v.value || '', desc: v.desc || '', enabled: v.enabled !== false

@@ -159,14 +159,20 @@ const Auth = (() => {
     }
 
     const headers = {};
-    // 环境 Header 先铺（登录接口通常也需要，如 x-current-project），登录请求自己的 Header 覆盖
+    const setHeader = (k, v) => {
+      const key = String(k);
+      const dup = Object.keys(headers).find((x) => x.toLowerCase() === key.toLowerCase());
+      if (dup !== undefined && dup !== key) delete headers[dup];
+      headers[key] = v;
+    };
+    // 环境 Header 先铺（登录接口通常也需要，如 x-current-project），登录请求自己的 Header 覆盖（不区分大小写）
     for (const h of env.headers || []) {
       if (h.enabled === false || !h.key) continue;
       const k = Vars.resolve(h.key, env);
-      if (k) headers[k] = Vars.resolve(h.value ?? '', env);
+      if (k) setHeader(k, Vars.resolve(h.value ?? '', env));
     }
     for (const h of Vars.resolveItems(login.headers, env)) {
-      if (h.key) headers[h.key] = h.value;
+      if (h.key) setHeader(h.key, h.value);
     }
 
     let body = { mode: 'none' };
@@ -271,8 +277,11 @@ const Auth = (() => {
 
     if (login.injectTo === 'query') {
       const name = login.queryName || 'token';
-      const sep = urlHolder.url.includes('?') ? '&' : '?';
-      urlHolder.url += `${sep}${encodeURIComponent(name)}=${encodeURIComponent(token)}`;
+      const hIdx = urlHolder.url.indexOf('#');
+      const base = hIdx >= 0 ? urlHolder.url.slice(0, hIdx) : urlHolder.url;
+      const hash = hIdx >= 0 ? urlHolder.url.slice(hIdx) : '';
+      const sep = base.includes('?') ? '&' : '?';
+      urlHolder.url = `${base}${sep}${encodeURIComponent(name)}=${encodeURIComponent(token)}${hash}`;
       return { where: 'query', name, value: token };
     }
 

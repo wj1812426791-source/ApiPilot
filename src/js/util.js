@@ -132,15 +132,22 @@ const U = (() => {
 
   function highlightJSON(value) {
     const json = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
-    return escapeHtml(json).replace(
-      /("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false)\b|\bnull\b|-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)/g,
-      (match) => {
-        let cls = 'tok-num';
-        if (/^"/.test(match)) cls = /:$/.test(match) ? 'tok-key' : 'tok-str';
-        else if (/true|false/.test(match)) cls = 'tok-bool';
-        else if (/null/.test(match)) cls = 'tok-null';
-        return `<span class="${cls}">${match}</span>`;
-      });
+    const re = /("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false)\b|\bnull\b|-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)/g;
+    let out = '';
+    let last = 0;
+    let m;
+    while ((m = re.exec(json)) !== null) {
+      if (m.index > last) out += escapeHtml(json.slice(last, m.index));
+      const match = m[0];
+      let cls = 'tok-num';
+      if (/^"/.test(match)) cls = /:$/.test(match) ? 'tok-key' : 'tok-str';
+      else if (/^(?:true|false)$/.test(match)) cls = 'tok-bool';
+      else if (match === 'null') cls = 'tok-null';
+      out += `<span class="${cls}">${escapeHtml(match)}</span>`;
+      last = m.index + match.length;
+    }
+    if (last < json.length) out += escapeHtml(json.slice(last));
+    return out;
   }
 
   function formatXML(xml) {
@@ -150,7 +157,7 @@ const U = (() => {
     for (const node of xml.split('\n')) {
       let indent = 0;
       if (node.match(/^<\/\w/)) pad = Math.max(pad - 1, 0);
-      else if (node.match(/^<\w[^>]*[^/]>.*$/)) indent = 1;
+      else if (node.match(/^<\w(?:[^>]*[^/])?>/) && !node.match(/<\/\w[^>]*>\s*$/)) indent = 1;
       formatted += '  '.repeat(pad) + node + '\n';
       pad += indent;
     }
@@ -303,13 +310,13 @@ const U = (() => {
 
   /** URL 中的 query 解析 / 组装 */
   function splitUrl(url) {
-    const i = url.indexOf('?');
-    if (i < 0) return { base: url, query: '', hash: '' };
-    let rest = url.slice(i + 1);
-    let hash = '';
-    const h = rest.indexOf('#');
-    if (h >= 0) { hash = rest.slice(h); rest = rest.slice(0, h); }
-    return { base: url.slice(0, i), query: rest, hash };
+    const s = String(url || '');
+    const h = s.indexOf('#');
+    const hash = h >= 0 ? s.slice(h) : '';
+    const beforeHash = h >= 0 ? s.slice(0, h) : s;
+    const i = beforeHash.indexOf('?');
+    if (i < 0) return { base: beforeHash, query: '', hash };
+    return { base: beforeHash.slice(0, i), query: beforeHash.slice(i + 1), hash };
   }
 
   function parseQuery(qs) {

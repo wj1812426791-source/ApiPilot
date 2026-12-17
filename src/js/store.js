@@ -136,34 +136,39 @@ const Store = (() => {
     };
   }
 
-  let pendingSave = false;
+  let saveSeq = 0;
+  let savedSeq = 0;
 
   function save() {
-    pendingSave = true;
+    saveSeq++;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(async () => {
       if (saveInFlight) { save(); return; }
+      const targetSeq = saveSeq;
       saveInFlight = true;
       try {
         const res = await window.api.saveStore(serialize());
-        if (res.ok) pendingSave = false;
-        else console.error('保存失败:', res.error);
+        if (res && res.ok) savedSeq = Math.max(savedSeq, targetSeq);
+        else console.error('保存失败:', res && res.error);
       } catch (e) {
         console.error('保存异常:', e);
       } finally {
         saveInFlight = false;
+        // 保存飞行期间又有新改动：立即补存一次，不等用户再次操作
+        if (saveSeq > savedSeq) save();
       }
     }, 400);
   }
 
   /** 退出前同步落盘：保存有 400ms 防抖，改完立刻关窗会丢掉最后那点改动 */
   function flushSync() {
-    if (!pendingSave) return true;
+    if (savedSeq >= saveSeq) return true;
     clearTimeout(saveTimer);
+    const targetSeq = saveSeq;
     try {
       if (window.api && window.api.saveStoreSync) {
         const res = window.api.saveStoreSync(serialize());
-        if (res && res.ok) { pendingSave = false; return true; }
+        if (res && res.ok) { savedSeq = Math.max(savedSeq, targetSeq); return true; }
       }
     } catch (e) {
       console.error('退出前保存失败:', e);

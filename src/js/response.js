@@ -379,6 +379,10 @@ const Response = (() => {
         content.appendChild(U.el('pre', { class: 'code', text: hitLines.join('\n') }));
         return;
       }
+      content.appendChild(U.el('div', { class: 'res-placeholder' }, [
+        U.el('p', { text: `没有包含「${filterPath}」的行` })
+      ]));
+      return;
     }
     content.appendChild(U.el('pre', { class: 'code', text: raw }));
   }
@@ -489,11 +493,20 @@ const Response = (() => {
   }
 
   function highlightQuery(text, query) {
-    const esc = U.escapeHtml(text);
-    const q = U.escapeHtml(String(query || ''));
-    if (!q) return esc;
+    const raw = String(text ?? '');
+    const q = String(query || '');
+    if (!q) return U.escapeHtml(raw);
     const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
-    return esc.replace(re, (m) => `<mark>${m}</mark>`);
+    let out = '';
+    let last = 0;
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      if (m.index > last) out += U.escapeHtml(raw.slice(last, m.index));
+      out += `<mark>${U.escapeHtml(m[0])}</mark>`;
+      last = m.index + m[0].length;
+    }
+    if (last < raw.length) out += U.escapeHtml(raw.slice(last));
+    return out;
   }
 
   function renderFuzzyHits(content, hits, query) {

@@ -13,11 +13,12 @@ const Tree = (() => {
 
   const isContainer = (node) => !!node && node.type !== 'request';
 
-  /** 深拷贝并重新分配 id（避免与源节点 id 冲突；文件夹会递归） */
+  /** 深拷贝并重新分配 id（避免与源节点 id 冲突；文件夹会递归；不拷贝定时任务运行态） */
   function cloneWithNewIds(src) {
     const copy = U.clone(src);
     const reId = (n) => {
       n.id = U.uid(n.type === 'request' ? 'req' : n.type === 'folder' ? 'fld' : 'col');
+      if (n.schedule) delete n.schedule;
       (n.items || []).forEach(reId);
     };
     reId(copy);
@@ -150,6 +151,7 @@ const Tree = (() => {
       e.preventDefault();
       row.style.boxShadow = isLeaf ? 'inset 0 -2px 0 var(--orange)' : 'inset 0 0 0 1.5px var(--orange)';
     });
+    row.addEventListener('dragend', () => { dragSrcId = null; row.style.boxShadow = ''; });
     row.addEventListener('dragleave', () => { row.style.boxShadow = ''; });
     row.addEventListener('drop', (e) => {
       e.preventDefault();
@@ -182,6 +184,19 @@ const Tree = (() => {
     if (!src) return;
     Store.walk([src.node], (n) => { if (n.id === targetNode.id) { isDescendant = true; return false; } });
     if (isDescendant) return;
+
+    // 集合只能位于顶层：拖到另一个集合上时重排顺序，不允许嵌套进文件夹/请求/集合内部
+    if (src.node.type === 'collection') {
+      if (targetNode.type !== 'collection') return;
+      const moved = Store.removeNode(srcId);
+      if (!moved) return;
+      const ti = Store.state.collections.findIndex((c) => c.id === targetNode.id);
+      if (ti >= 0) Store.state.collections.splice(ti + 1, 0, moved);
+      else Store.state.collections.push(moved);
+      Store.save();
+      render();
+      return;
+    }
 
     const moved = Store.removeNode(srcId);
     if (!moved) return;
@@ -253,6 +268,16 @@ const Tree = (() => {
     if (!target) { UI.toast('请先在集合树里点选要粘贴到的集合或请求', 'warn', 2600); return null; }
 
     const copy = cloneWithNewIds(clipboard.data);
+
+    // 粘贴集合时放回顶层，避免在文件夹/集合内制造非法嵌套集合
+    if (copy.type === 'collection') {
+      Store.state.collections.push(copy);
+      Store.save();
+      render();
+      select(copy.id);
+      UI.toast(`已粘贴集合「${copy.name || '未命名'}」`, 'ok', 2400);
+      return copy;
+    }
 
     if (target.type === 'request') {
       const hit = Store.findNode(target.id);
@@ -410,13 +435,16 @@ const Tree = (() => {
   }
 
   async function remove(node) {
-    if (node.type === 'request' && node.schedule && node.schedule.enabled) {
-      Scheduler.cancel(node.id);   // 删除前先停掉定时任务
-    }
     const label = node.type === 'request' ? '请求' : node.type === 'folder' ? '文件夹' : '集合';
     const extra = node.items && node.items.length ? `\n它下面的 ${countLeaf(node)} 个请求会一起删除。` : '';
     const ok = await UI.confirm(`确定删除${label}「${node.name}」吗？${extra}`, { title: '删除确认', okText: '删除', danger: true });
     if (!ok) return;
+    // 确认删除后再停掉整棵子树里的定时任务（取消确认不能误停，删文件夹/集合也不能遗漏）
+    Store.walk([node], (x) => {
+      if (x.type === 'request' && x.schedule && x.schedule.enabled) {
+        Scheduler.cancel(x.id);
+      }
+    });
     Store.removeNode(node.id);
     Editor.closeTabsByRef(node.id, collectIds(node));
     Store.save();

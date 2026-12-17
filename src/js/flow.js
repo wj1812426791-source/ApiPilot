@@ -224,6 +224,7 @@ const Flow = (() => {
     const name = await UI.prompt('测试流程名称', flow.name, { title: '重命名测试流程' });
     if (!name) return;
     flow.name = name;
+    Store.state.tabs.forEach((t) => { if (t.flowId === flow.id && t.draft) t.draft.name = name; });
     Store.save();
     renderList();
     Editor.renderTabs();
@@ -459,10 +460,10 @@ const Flow = (() => {
     const bodyPanel = U.el('div', { class: 'flow-detail-section' }, [
       U.el('div', { class: 'panel-caption', text: 'Body' }),
       U.el('div', { class: 'body-modes' }, [
-        renderBodyRadio(step, 'none', 'none'),
-        renderBodyRadio(step, 'formdata', 'form-data'),
-        renderBodyRadio(step, 'urlencoded', 'x-www-form-urlencoded'),
-        renderBodyRadio(step, 'raw', 'raw'),
+        renderBodyRadio(flow, step, 'none', 'none'),
+        renderBodyRadio(flow, step, 'formdata', 'form-data'),
+        renderBodyRadio(flow, step, 'urlencoded', 'x-www-form-urlencoded'),
+        renderBodyRadio(flow, step, 'raw', 'raw'),
         step.body.mode === 'raw' ? (() => {
           const sel = U.el('select', {
             class: 'mini-select',
@@ -489,12 +490,12 @@ const Flow = (() => {
     return detail;
   }
 
-  function renderBodyRadio(step, value, label) {
+  function renderBodyRadio(flow, step, value, label) {
     return U.el('label', {}, [
       U.el('input', {
         type: 'radio', name: 'bodyMode_' + step.id, value,
         checked: step.body.mode === value,
-        onChange: () => { step.body.mode = value; markDirty(); renderCurrent(); }
+        onChange: () => { step.body.mode = value; markDirty(); renderSteps(flow); }
       }),
       U.el('span', { text: label })
     ]);
@@ -582,7 +583,7 @@ const Flow = (() => {
       const pushPlaceholder = () => { if (isPlaceholder) { list.push(item); return true; } return false; };
       keyInput.addEventListener('input', () => {
         item.key = keyInput.value;
-        if (pushPlaceholder()) { commit(); render(); } else commit();
+        if (pushPlaceholder()) { commit(); render(true, 'key', keyInput.selectionStart); } else commit();
       });
       head.appendChild(keyInput);
 
@@ -593,7 +594,7 @@ const Flow = (() => {
         U.el('button', {
           class: 'kv-mode-btn' + (!item.multi ? ' active' : ''), text: '◉ 单一',
           title: '单个值', disabled: isFile,
-          onClick: () => { item.multi = false; commit(); render(); }
+          onClick: () => { item.multi = false; pushPlaceholder(); commit(); render(); }
         }),
         U.el('button', {
           class: 'kv-mode-btn' + (item.multi ? ' active' : ''), text: '☑ 多选',
@@ -601,6 +602,7 @@ const Flow = (() => {
           onClick: () => {
             item.multi = true;
             if (!item.candidates.length) item.candidates.push({ value: item.value || '', checked: true });
+            pushPlaceholder();
             commit(); render();
           }
         })
@@ -609,7 +611,7 @@ const Flow = (() => {
 
       if (o.desc) {
         const descInput = U.el('input', { type: 'text', class: 'kv-d-input input', value: item.desc || '', placeholder: '说明' });
-        descInput.addEventListener('input', () => { item.desc = descInput.value; if (pushPlaceholder()) { commit(); render(); } else commit(); });
+        descInput.addEventListener('input', () => { item.desc = descInput.value; if (pushPlaceholder()) { commit(); render(true, 'desc', descInput.selectionStart); } else commit(); });
         head.appendChild(descInput);
       }
 
@@ -619,7 +621,7 @@ const Flow = (() => {
           U.el('option', { value: 'file', text: 'File' })
         ]);
         tSel.value = item.type || 'text';
-        tSel.addEventListener('change', () => { item.type = tSel.value; commit(); render(); });
+        tSel.addEventListener('change', () => { item.type = tSel.value; pushPlaceholder(); commit(); render(); });
         head.appendChild(tSel);
       }
 
@@ -643,13 +645,13 @@ const Flow = (() => {
               class: 'kv-file-btn', text: '选择文件',
               onClick: async () => {
                 const r = await window.api.openDialog({ properties: ['openFile'] });
-                if (r.ok) { item.src = r.path; commit(); render(); }
+                if (r.ok) { item.src = r.path; pushPlaceholder(); commit(); render(); }
               }
             })
           ]));
         } else {
           const vInput = U.el('input', { type: 'text', class: 'input mono', value: item.value ?? '', placeholder: o.vPlaceholder, spellcheck: 'false' });
-          vInput.addEventListener('input', () => { item.value = vInput.value; if (pushPlaceholder()) { commit(); render(); } else commit(); });
+          vInput.addEventListener('input', () => { item.value = vInput.value; if (pushPlaceholder()) { commit(); render(true, 'value', vInput.selectionStart); } else commit(); });
           bodyEl.appendChild(wrapMagicInput(vInput, flow, currentStepIndex, item.key || o.vPlaceholder));
         }
       } else {
@@ -679,11 +681,20 @@ const Flow = (() => {
       return group;
     }
 
-    function render() {
+    function render(focusLast, field, caret) {
       container.innerHTML = '';
       list.forEach((item, i) => container.appendChild(buildGroup(item, i, false)));
       const ph = { key: '', value: '', desc: '', enabled: true, multi: false, candidates: [], type: 'text' };
       container.appendChild(buildGroup(ph, -1, true));
+      if (focusLast && list.length) {
+        const groups = container.querySelectorAll('.kv-group');
+        const target = groups[list.length - 1];
+        if (target) {
+          const sel = field === 'value' ? '.kv-group-body input' : field === 'desc' ? '.kv-d-input' : '.kv-k-input';
+          const inp = target.querySelector(sel);
+          if (inp) { inp.focus(); if (caret != null) inp.setSelectionRange(caret, caret); }
+        }
+      }
     }
 
     render();
@@ -734,6 +745,7 @@ const Flow = (() => {
       previewValue = '';
       treeBox.innerHTML = '';
       treeBox.hidden = true;
+      if (browseBtn) browseBtn.textContent = '📂 浏览';
 
       const last = getStepResult();
       if (!last) {
@@ -770,7 +782,9 @@ const Flow = (() => {
       onClick: () => {
         const last = getStepResult();
         if (!last) { UI.toast('请先运行一次流程，才能浏览 JSON 树', 'warn'); return; }
-        const body = last.response.parsedBody !== undefined ? last.response.parsedBody : (U.tryParseJSON(last.response.bodyText || '').value || {});
+        const body = last.response.parsedBody !== undefined
+          ? last.response.parsedBody
+          : U.tryParseJSON(last.response.bodyText || '').value;
         if (!body || typeof body !== 'object') { UI.toast('响应体不是 JSON，无法浏览', 'warn'); return; }
         treeBox.hidden = !treeBox.hidden;
         browseBtn.textContent = treeBox.hidden ? '📂 浏览' : '📂 收起';
@@ -1029,16 +1043,25 @@ const Flow = (() => {
      ------------------------------------------------------------------ */
   function buildStepIterations(step) {
     const groups = [];
-    const lists = ['params', 'pathVars', 'urlencoded', 'formdata'];
-    for (const name of lists) {
-      const arr = step[name];
-      if (!Array.isArray(arr)) continue;
-      arr.forEach((item, index) => {
-        if (item && item.multi && Array.isArray(item.candidates)) {
+    const bodyMode = step && step.body ? step.body.mode : 'none';
+    const sources = [
+      { inBody: false, name: 'params', arr: step.params },
+      { inBody: false, name: 'pathVars', arr: step.pathVars },
+      { inBody: false, name: 'headers', arr: step.headers }
+    ];
+    if (step.body && bodyMode === 'urlencoded') {
+      sources.push({ inBody: true, name: 'urlencoded', arr: step.body.urlencoded });
+    } else if (step.body && bodyMode === 'formdata') {
+      sources.push({ inBody: true, name: 'formdata', arr: step.body.formdata });
+    }
+    for (const src of sources) {
+      if (!Array.isArray(src.arr)) continue;
+      src.arr.forEach((item, index) => {
+        if (item && item.enabled !== false && item.multi && Array.isArray(item.candidates)) {
           const vals = item.candidates
             .filter((c) => c.checked !== false && c.value !== '')
             .map((c) => c.value);
-          if (vals.length) groups.push({ name, index, vals });
+          if (vals.length) groups.push({ inBody: src.inBody, name: src.name, index, vals });
         }
       });
     }
@@ -1047,7 +1070,7 @@ const Flow = (() => {
     return combos.map((combo) => {
       const cloned = U.clone(step);
       groups.forEach((g, k) => {
-        const arr = cloned[g.name];
+        const arr = g.inBody ? (cloned.body && cloned.body[g.name]) : cloned[g.name];
         if (arr && arr[g.index]) arr[g.index].value = combo[k];
       });
       return cloned;
@@ -1093,11 +1116,14 @@ const Flow = (() => {
     return true;
   }
 
+  let flowConfirming = false;
+
   async function runFlow(flow) {
     if (flowRunning) {
       UI.toast('流程正在运行中，请等这次跑完', 'warn', 1800);
       return;
     }
+    if (flowConfirming) return;
     if (!flow) {
       const tab = current();
       flow = tab && tab.draft;
@@ -1108,7 +1134,14 @@ const Flow = (() => {
     }
 
     // 生产环境：整条流程只确认一次（每步都弹会把人不耐烦）
-    if (!(await Editor.confirmProdSend(Store.activeEnv(), '运行这条流程'))) return;
+    flowConfirming = true;
+    let confirmed = false;
+    try {
+      confirmed = await Editor.confirmProdSend(Store.activeEnv(), '运行这条流程');
+    } finally {
+      flowConfirming = false;
+    }
+    if (!confirmed || flowRunning) return;
 
     flowRunning = true;
     flowCanceled = false;

@@ -252,7 +252,7 @@ const App = (() => {
     U.$('#envSelect').addEventListener('change', (e) => {
       Store.state.activeEnvId = e.target.value;
       Store.save();
-      refreshTokenChip();
+      refreshEnvSelect();
       Editor.renderAuth();
       Editor.renderAutoHeaders();
       Editor.syncUrlHighlight();
@@ -303,10 +303,8 @@ const App = (() => {
       }, 300);
     }
 
-    // 关闭前落盘
-    window.addEventListener('beforeunload', () => {
-      try { window.api.saveStore(JSON.parse(JSON.stringify(serializeNow()))); } catch (e) { /* ignore */ }
-    });
+    // 关闭前落盘由 store.js 的 beforeunload -> flushSync() 同步完成，
+    // 不再重复触发异步 saveStore（避免进程退出时写一半留下 workspace.json.tmp-* 残留）
   }
 
   function serializeNow() {

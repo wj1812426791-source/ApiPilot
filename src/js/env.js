@@ -315,11 +315,12 @@ const Env = (() => {
       U.el('option', { value: 'formdata', text: 'form-data' }),
       U.el('option', { value: 'none', text: '无 Body' })
     ]);
-    modeSel.value = login.bodyMode || 'raw';
+    const bodyMode = login.bodyMode || 'raw';
+    modeSel.value = bodyMode;
     modeSel.addEventListener('change', () => { login.bodyMode = modeSel.value; save(); reRender(); });
     sec1.body.appendChild(modeSel);
 
-    if (login.bodyMode === 'raw') {
+    if (bodyMode === 'raw') {
       const ta = U.el('textarea', {
         class: 'input mono', rows: 6, spellcheck: 'false',
         placeholder: '{\n  "username": "{{username}}",\n  "password": "{{password}}"\n}'
@@ -327,12 +328,12 @@ const Env = (() => {
       ta.value = login.bodyRaw || '';
       ta.addEventListener('input', () => { login.bodyRaw = ta.value; save(); });
       sec1.body.appendChild(ta);
-    } else if (login.bodyMode === 'urlencoded' || login.bodyMode === 'formdata') {
+    } else if (bodyMode === 'urlencoded' || bodyMode === 'formdata') {
       const bt = U.el('div', { class: 'kv-table' });
       sec1.body.appendChild(bt);
       login.bodyItems = login.bodyItems || [];
       Editor.renderKV(bt, login.bodyItems, {
-        desc: false, fileType: login.bodyMode === 'formdata',
+        desc: false, fileType: bodyMode === 'formdata',
         kPlaceholder: '字段名', vPlaceholder: '值'
       }, save);
     }
@@ -585,6 +586,12 @@ const Env = (() => {
       }
       const old = panel.parentNode;
       if (old) old.replaceChild(fresh, panel);
+      const activeDot = modalBody && modalBody.querySelector('.env-item.active .env-dot');
+      if (activeDot) {
+        const nextSt = Auth.status(env);
+        activeDot.classList.toggle('on', nextSt.state === 'valid');
+        activeDot.title = nextSt.text;
+      }
       App.refreshTokenChip();
     });
 
@@ -594,6 +601,12 @@ const Env = (() => {
         Auth.clearToken(env);
         const old = panel.parentNode;
         if (old) old.replaceChild(renderTokenPanel(env), panel);
+        const activeDot = modalBody && modalBody.querySelector('.env-item.active .env-dot');
+        if (activeDot) {
+          const nextSt = Auth.status(env);
+          activeDot.classList.toggle('on', nextSt.state === 'valid');
+          activeDot.title = nextSt.text;
+        }
       }
     });
 

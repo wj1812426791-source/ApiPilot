@@ -18,21 +18,32 @@ const Scheduler = (() => {
   let panelBound = false;
 
   /* ------------------------------ 工具 ------------------------------ */
-  function isFiniteDur(s) { return s && isFinite(s.durationMs); }
+  // 永久运行用 null 表示（JSON.stringify(Infinity) 会变成 null，全局 isFinite(null) 为 true 会导致误判过期）
+  function isFiniteDur(s) { return !!(s && typeof s.durationMs === 'number' && Number.isFinite(s.durationMs) && s.durationMs > 0); }
+
+  function canonical(req) {
+    if (!req) return null;
+    if (typeof req === 'string') return Store.findRequest(req);
+    return (req.id && Store.findRequest(req.id)) || req;
+  }
 
   function isExpired(s) {
     if (!s || !s.enabled) return true;
-    if (!isFinite(s.durationMs)) return false;          // 永久运行
+    if (!isFiniteDur(s)) return false;          // 永久运行
     return Date.now() - s.startedAt >= s.durationMs;
   }
 
-  function isActive(req) { return !!req && !!(req.schedule && req.schedule.enabled); }
+  function isActive(req) {
+    const node = canonical(req);
+    return !!node && !!(node.schedule && node.schedule.enabled);
+  }
 
   function badgeTip(req) {
-    const s = req.schedule;
+    const node = canonical(req);
+    const s = node && node.schedule;
     if (!s) return '定时任务';
     let dur;
-    if (!isFinite(s.durationMs)) dur = '永久运行';
+    if (!isFiniteDur(s)) dur = '永久运行';
     else {
       const remMin = Math.max(0, Math.ceil((s.startedAt + s.durationMs - Date.now()) / 60000));
       dur = '剩余约 ' + remMin + ' 分钟';
@@ -52,11 +63,14 @@ const Scheduler = (() => {
   async function tick() {
     const now = Date.now();
     let changed = false;
-    for (const [reqId, req] of [...active]) {
+    for (const [reqId] of [...active]) {
+      // 每次 tick 校验节点是否仍在集合中（防删除文件夹/集合后泄漏僵尸定时器）
+      const req = Store.findRequest(reqId);
+      if (!req) { active.delete(reqId); continue; }
       const s = req.schedule;
       if (!s || !s.enabled) { active.delete(reqId); continue; }
 
-      if (isFinite(s.durationMs) && now - s.startedAt >= s.durationMs) {
+      if (isFiniteDur(s) && now - s.startedAt >= s.durationMs) {
         s.enabled = false; s.running = false;
         active.delete(reqId);
         changed = true;
@@ -78,41 +92,50 @@ const Scheduler = (() => {
   }
 
   async function fire(req) {
-    const s = req.schedule;
+    const node = canonical(req);
+    const s = node && node.schedule;
     if (!s || !s.enabled) return;
+    const gen = s._gen || 0;
     s.running = true;
     s.lastRunAt = Date.now();
     s.runCount = (s.runCount || 0) + 1;
-    updateBadge(req);
+    updateBadge(node);
 
+    // 发送时优先取编辑器中的最新草稿，日志与状态仍归属集合原节点
+    const payload = (typeof Editor !== 'undefined' && Editor.liveReq ? Editor.liveReq(node.id) : null) || node;
     let result;
     try {
-      result = await Http.send(req);
+      result = await Http.send(payload);
     } catch (e) {
       result = { res: { error: (e && e.message) || String(e) }, meta: {} };
     }
 
-    if (req.schedule) req.schedule.running = false;
+    // 如果发送期间任务已被重新配置、取消或节点已删除，丢弃过期回调，避免污染新任务状态
+    const latest = Store.findRequest(node.id);
+    if (!latest || !latest.schedule || latest.schedule !== s || (s._gen || 0) !== gen) return;
+    s.running = false;
+    if (!s.enabled) { updateBadge(latest); return; }
 
     // 记录到日志
-    const entry = makeEntry(req, result);
+    const entry = makeEntry(payload, result);
     s.log = s.log || [];
     s.log.push(entry);
     if (s.log.length > 200) s.log = s.log.slice(-200);
-    if (currentReqId === req.id) { renderLog(req); updateStatus(req); }
+    if (currentReqId === latest.id) { renderLog(latest); updateStatus(latest); }
     Store.save();
 
-    updateBadge(req);
+    updateBadge(latest);
 
     const res = result.res || {};
     const ok = res && !res.error && res.status && res.status < 400;
-    UI.toast('定时·' + req.name + ' #' + s.runCount + ' → ' + (res && res.error ? '异常' : (res.status || '-')),
+    UI.toast('定时·' + latest.name + ' #' + s.runCount + ' → ' + (res && res.error ? '异常' : (res.status || '-')),
       ok ? '' : 'bad');
   }
 
   /* ------------------------------ 启停控制 ------------------------------ */
   function start(req) {
-    const s = req.schedule;
+    const node = canonical(req);
+    const s = node && node.schedule;
     if (!s || !s.enabled) return;
     if (isExpired(s)) {
       s.enabled = false;
@@ -121,11 +144,11 @@ const Scheduler = (() => {
       return;
     }
     s.running = false;                          // 重启后清除可能残留的发送中标记
-    active.set(req.id, req);
+    active.set(node.id, node);
     if (!s.nextRunAt || s.nextRunAt <= Date.now()) s.nextRunAt = Date.now();
     ensureMaster();
-    updateBadge(req);
-    if (currentReqId === req.id) updateStatus(req);
+    updateBadge(node);
+    if (currentReqId === node.id) updateStatus(node);
   }
 
   function stop(reqId, persist) {
@@ -156,21 +179,23 @@ const Scheduler = (() => {
   }
 
   function open(req) {
-    currentReqId = req.id;
-    Editor.openRequest(req.id);                 // 打开该请求，editor 会刷新响应区日志页签
+    const node = canonical(req);
+    if (!node) return;
+    currentReqId = node.id;
+    Editor.openRequest(node.id);                 // 打开该请求，editor 会刷新响应区日志页签
 
     const wrap = U.el('div', { class: 'sched-modal' });
     const config = U.el('div', { class: 'sp-config', id: 'spConfig' });
     wrap.appendChild(config);
 
     UI.open({
-      title: '⏰ 定时任务 · ' + req.name,
+      title: '⏰ 定时任务 · ' + node.name,
       size: 'sm',
       replace: true,
       body: wrap,
       onMount: () => {
-        renderConfig(req);
-        renderLog(req);   // 响应区「日志」页签同步显示该请求的记录
+        renderConfig(node);
+        renderLog(node);   // 响应区「日志」页签同步显示该请求的记录
       }
     });
   }
@@ -193,17 +218,20 @@ const Scheduler = (() => {
   }
 
   function showLog(req) {
-    currentReqId = req ? req.id : null;
-    if (req) renderLog(req);
+    const node = canonical(req);
+    currentReqId = node ? node.id : null;
+    if (node) renderLog(node);
   }
 
   function renderConfig(req) {
     const root = U.$('#spConfig');
     if (!root) return;
-    const cur = isActive(req) ? req.schedule : null;
+    const node = canonical(req);
+    if (!node) return;
+    const cur = isActive(node) ? node.schedule : null;
     const intervalVal = cur ? cur.intervalMin : 5;
-    const durationVal = cur ? (isFinite(cur.durationMs) ? Math.round(cur.durationMs / 60000) : 30) : 60;
-    const permanent = cur ? !isFinite(cur.durationMs) : false;
+    const durationVal = cur ? (isFiniteDur(cur) ? Math.round(cur.durationMs / 60000) : 30) : 60;
+    const permanent = cur ? !isFiniteDur(cur) : false;
 
     const intervalInput = U.el('input', { type: 'number', class: 'input small', min: '1', value: intervalVal });
     const durationInput = U.el('input', { type: 'number', class: 'input small', min: '1', value: durationVal, disabled: permanent });
@@ -221,18 +249,18 @@ const Scheduler = (() => {
         onClick: () => {
           const intervalMin = Number(intervalInput.value);
           if (!(intervalMin >= 1)) { showErr('发送间隔请填写 ≥ 1 的正整数'); return; }
-          let durationMs = Infinity;
+          let durationMs = null;
           if (!permanentChk.checked) {
             const durationMin = Number(durationInput.value);
             if (!(durationMin >= 1)) { showErr('持续时长请填写 ≥ 1 的正整数'); return; }
             durationMs = durationMin * 60000;
           }
-          apply(req, intervalMin, durationMs, !!cur);
+          apply(node, intervalMin, durationMs, !!cur);
         }
       }),
       cur ? U.el('button', {
         class: 'btn danger sm', text: '停止并清除',
-        onClick: () => { cancel(req.id); UI.toast('已停止定时任务', 'ok'); }
+        onClick: () => { cancel(node.id); UI.toast('已停止定时任务', 'ok'); }
       }) : null
     ]);
 
@@ -247,13 +275,14 @@ const Scheduler = (() => {
       statusEl,
       foot
     ]));
-    updateStatus(req);
+    updateStatus(node);
   }
 
   function updateStatus(req) {
     const el = U.$('#spStatus');
     if (!el) return;
-    const s = req.schedule;
+    const node = canonical(req);
+    const s = node && node.schedule;
     if (!s || !s.enabled) {
       el.className = 'sp-status stopped';
       el.textContent = '未运行';
@@ -261,7 +290,7 @@ const Scheduler = (() => {
     }
     const nextSec = Math.max(0, Math.ceil(((s.nextRunAt || Date.now()) - Date.now()) / 1000));
     let dur;
-    if (!isFinite(s.durationMs)) dur = '永久运行';
+    if (!isFiniteDur(s)) dur = '永久运行';
     else {
       const remMin = Math.max(0, Math.ceil((s.startedAt + s.durationMs - Date.now()) / 60000));
       dur = '剩余约 ' + remMin + ' 分钟';
@@ -272,24 +301,28 @@ const Scheduler = (() => {
   }
 
   function apply(req, intervalMin, durationMs, resume) {
-    if (!req.schedule) req.schedule = {};
-    if (!resume) req.schedule.log = [];                    // 新任务清空历史记录
-    req.schedule.enabled = true;
-    req.schedule.intervalMin = intervalMin;
-    req.schedule.intervalMs = intervalMin * 60000;
-    req.schedule.durationMs = durationMs;
+    const node = canonical(req);
+    if (!node) return;
+    if (!node.schedule) node.schedule = {};
+    if (!resume) node.schedule.log = [];                    // 新任务清空历史记录
+    node.schedule._gen = (node.schedule._gen || 0) + 1;
+    node.schedule.enabled = true;
+    node.schedule.intervalMin = intervalMin;
+    node.schedule.intervalMs = intervalMin * 60000;
+    node.schedule.durationMs = (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0)
+      ? durationMs : null;
     if (!resume) {
-      req.schedule.startedAt = Date.now();
-      req.schedule.runCount = 0;
-      req.schedule.lastRunAt = 0;
+      node.schedule.startedAt = Date.now();
+      node.schedule.runCount = 0;
+      node.schedule.lastRunAt = 0;
     }
-    req.schedule.nextRunAt = Date.now();
-    req.schedule.running = false;
+    node.schedule.nextRunAt = Date.now();
+    node.schedule.running = false;
     Store.save();
-    start(req);
+    start(node);
     Tree.render();
-    UI.toast('定时已开启：' + req.name + '（每 ' + intervalMin + ' 分钟）', 'ok');
-    if (currentReqId === req.id) { renderConfig(req); renderLog(req); }
+    UI.toast('定时已开启：' + node.name + '（每 ' + intervalMin + ' 分钟）', 'ok');
+    if (currentReqId === node.id) { renderConfig(node); renderLog(node); }
   }
 
   /* ------------------------------ 日志 ------------------------------ */
@@ -332,11 +365,12 @@ const Scheduler = (() => {
   function renderLog(req) {
     const box = U.$('#resScheduleLog');
     if (!box) return;
-    const log = (req && req.schedule && req.schedule.log) || [];
+    const node = canonical(req);
+    const log = (node && node.schedule && node.schedule.log) || [];
     const countEl = U.$('#cntScheduleLog');
     if (countEl) countEl.textContent = log.length ? String(log.length) : '';
     const hint = U.$('#scheduleLogHint');
-    if (hint) hint.textContent = req ? (req.name || '未命名请求') : '';
+    if (hint) hint.textContent = node ? (node.name || '未命名请求') : '';
     box.innerHTML = '';
     if (!log.length) {
       box.appendChild(U.el('div', { class: 'res-placeholder' }, [
