@@ -995,6 +995,26 @@ const Editor = (() => {
 
   let sendConfirming = false;
 
+  /**
+   * 发送时自动保存：把当前草稿写回它在集合树里的节点（省掉手动点「保存」）。
+   * 只对「已经在集合里且有改动」的请求生效；
+   * 新建还没选集合的请求没有归属，保持原来的手动保存流程。
+   * @returns {boolean} true = 这次真的保存了
+   */
+  function autoSaveForSend(tab) {
+    if (!tab || tab.flowId || !tab.refId) return false;
+    const node = Store.findRequest(tab.refId);
+    if (!node) return false;            // 请求可能已被删掉
+    if (!tab.dirty) return false;       // 没改动不用写
+    const keep = node.id;
+    Object.assign(node, U.clone(tab.draft), { id: keep });
+    tab.dirty = false;
+    Store.save();
+    renderTabs();
+    Tree.render();
+    return true;
+  }
+
   async function send() {
     const tab = current();
     const req = currentReq();
@@ -1012,6 +1032,10 @@ const Editor = (() => {
       sendConfirming = false;
     }
     if (!confirmed || sending) return;
+
+    // 发送即自动保存：草稿写回集合节点，标签上的「未保存」圆点自动消失
+    autoSaveForSend(tab);
+
     sending = true;
     canceling = false;
     sendingReqId = U.uid('rsent');
@@ -1245,7 +1269,7 @@ const Editor = (() => {
     openRequest, openFromHistory, newTab, closeTab, closeTabsByRef,
     current, currentReq, currentRefId, save, saveAs, send, markDirty, updateCounts,
     openBodyFind, closeBodyFind, findHitsInText,
-    fullUrlOf, confirmProdSend,
+    fullUrlOf, confirmProdSend, autoSaveForSend,
     closeTabsWhere, showTabMenu, pickActiveAfterClose, removeTabsWhere
   };
 })();
